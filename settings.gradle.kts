@@ -16,9 +16,10 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        maven { url = uri("https://jitpack.io") }
     }
 }
 
-rootProject.name = "FixNoti Tool"
+rootProject.name = "FixXimi Tool"
 include(":app")
  

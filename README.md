@@ -1,10 +1,10 @@
-# FixNoti Tool
+# FixXimi Tool
 
-Ứng dụng Android (`com.hangn05.fixnotitool`).
+Ứng dụng Android (`com.hangn05.fixximitool`).
 
 ## Thông tin kỹ thuật
 
-- **Package / Application ID:** `com.hangn05.fixnotitool`
+- **Package / Application ID:** `com.hangn05.fixximitool`
 - **Ngôn ngữ:** Kotlin `2.2.10`
 - **Android Gradle Plugin (AGP):** `9.5.3`
 - **Gradle Wrapper:** `9.6.0`
