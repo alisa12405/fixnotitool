@@ -138,6 +138,7 @@ enum class FixPipelineStepStatus {
     PENDING,
     RUNNING,
     SUCCESS,
+    SKIPPED,
     WARNING,
     FAILED
 }

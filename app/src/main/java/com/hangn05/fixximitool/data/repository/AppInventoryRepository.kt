@@ -11,28 +11,50 @@ import com.hangn05.fixximitool.domain.util.MilletListParser
 class AppInventoryRepository(private val context: Context) {
 
     private val recommendedMessagingAndBankPrefixes = listOf(
+        // Chat, Social & Email
         "com.zing.zalo",
         "com.facebook.orca",
         "com.facebook.katana",
         "org.telegram.messenger",
         "com.whatsapp",
         "com.google.android.gm",
+        "com.instagram.android",
         "com.discord",
         "com.microsoft.teams",
+        "com.microsoft.office.outlook",
         "com.Slack",
+        "com.twitter.android",
         "com.ss.android.ugc.trill",
         "com.viber.voip",
         "jp.naver.line.android",
+        "com.android.email",
+        // E-commerce, Delivery & Telecom
+        "com.shopee.vn",
+        "com.deliverynow",
+        "com.grabtaxi.passenger",
+        "xyz.be.customer",
+        "com.viettel.appviettel",
+        "com.vnp.myvinaphone",
+        "com.rad.hifpt",
+        // Banking, E-Wallet, Gov & Authenticator
         "com.vnpay.",
         "com.VCB",
         "vn.com.techcombank",
         "com.mbmobile",
         "mobile.acb.com.vn",
         "com.vietinbank",
+        "vn.com.vpbank",
+        "com.mservice.momotransfer",
+        "com.beeasy.toppay",
+        "com.bplus.vtpay",
         "vn.gov.vneid",
         "com.vnid",
-        "com.mservice.momotransfer",
-        "vn.com.vpbank"
+        "com.bhxhapp",
+        "com.etax.icanhan",
+        "com.ots.c08.vnetraffic",
+        "com.google.android.apps.authenticator2",
+        "com.azure.authenticator",
+        "com.google.android.apps.walletnfcrel"
     )
 
     fun loadInstalledApps(

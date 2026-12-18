@@ -20,6 +20,7 @@ import com.hangn05.fixximitool.R
 import com.hangn05.fixximitool.data.adb.PairingNotificationHelper
 import com.hangn05.fixximitool.data.hyperos.DeviceEnvironmentDetector
 import com.hangn05.fixximitool.domain.model.AppInfoItem
+import com.hangn05.fixximitool.domain.model.ArabicFixAppTarget
 import com.hangn05.fixximitool.domain.model.AuditLogEntry
 import com.hangn05.fixximitool.domain.model.AutoCheckAction
 import com.hangn05.fixximitool.domain.model.AutoCheckItem
@@ -31,7 +32,10 @@ import com.hangn05.fixximitool.domain.model.FixPipelineState
 import com.hangn05.fixximitool.domain.model.GuardConfig
 import com.hangn05.fixximitool.domain.model.InAppDiagnosticResult
 import com.hangn05.fixximitool.domain.model.LiveSystemAudit
+import com.hangn05.fixximitool.domain.model.LocalePreset
+import com.hangn05.fixximitool.domain.model.MtzThemeMetadata
 import com.hangn05.fixximitool.domain.model.SystemSnapshot
+import com.hangn05.fixximitool.domain.model.UtilitiesUiState
 import com.hangn05.fixximitool.worker.GuardForegroundService
 import com.hangn05.fixximitool.worker.WatchdogWorker
 import kotlinx.coroutines.Dispatchers
@@ -68,6 +72,7 @@ data class MainUiState(
     val selectedUserAppCount: Int = 0,
     val apps: List<AppInfoItem> = emptyList(),
     val logs: List<AuditLogEntry> = emptyList(),
+    val utilities: UtilitiesUiState = UtilitiesUiState(),
     val showSecuritySettingsGuideDialog: Boolean = false
 ) {
     val isConnectedOrReady: Boolean
@@ -85,6 +90,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as FixXimiApp
     private val container = app.container
     private val coordinator = container.fixEngineCoordinator
+    private val utilitiesCoordinator = container.utilitiesCoordinator
     private val prefs = container.prefsStore
 
     private val _uiState = MutableStateFlow(
@@ -172,12 +178,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
+                val installedCount = apps.count { !it.isCoreGoogleService && it.isEnabledForGuard }
                 _uiState.value = _uiState.value.copy(
                     snapshot = snapshot,
-                    selectedUserAppCount = protected.size,
+                    selectedUserAppCount = installedCount,
                     apps = apps,
                     logs = logs
                 )
+            }
+        }
+
+        viewModelScope.launch {
+            utilitiesCoordinator.state.collectLatest { utilState ->
+                _uiState.value = _uiState.value.copy(utilities = utilState)
             }
         }
     }
@@ -252,6 +265,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val env = DeviceEnvironmentDetector.detect(app)
             _uiState.value = _uiState.value.copy(environment = env)
             coordinator.refreshStatuses()
+            utilitiesCoordinator.refreshUtilitiesState(allowAdbQueries = true)
             _uiState.value = _uiState.value.copy(
                 autoChecks = buildAutoChecks(
                     env,
@@ -276,8 +290,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 manualAutostartConfirmed = emptySet()
             )
         }
+        val installedCount = apps.count { !it.isCoreGoogleService && it.isEnabledForGuard }
         _uiState.value = _uiState.value.copy(
-            selectedUserAppCount = protected.size,
+            selectedUserAppCount = installedCount,
             apps = apps
         )
     }
@@ -320,10 +335,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             setBusy(true)
             val ok = coordinator.connectExisting()
+            if (ok) {
+                utilitiesCoordinator.refreshUtilitiesState(allowAdbQueries = true)
+            }
             setBusy(false)
             _events.emit(
                 if (ok) "Đã kết nối lại Local ADB (UID 2000)."
                 else "Không tìm thấy cổng Wireless ADB đang bật."
+            )
+        }
+    }
+
+    fun enableAndReconnectWirelessAdb() {
+        viewModelScope.launch {
+            setBusy(true)
+            val res = coordinator.enableAndReconnectWirelessAdb()
+            if (res.isSuccess) {
+                utilitiesCoordinator.refreshUtilitiesState(allowAdbQueries = true)
+            }
+            setBusy(false)
+            _events.emit(
+                res.getOrElse { it.message ?: "Không thể bật lại Gỡ lỗi & kết nối lại." }
             )
         }
     }
@@ -361,10 +393,110 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             setBusy(true)
             val res = coordinator.enterStealthMode()
+            utilitiesCoordinator.refreshUtilitiesState(allowAdbQueries = false)
             setBusy(false)
             _events.emit(
                 res.getOrElse { it.message ?: "Không thể tắt chế độ nhà phát triển." }
             )
+        }
+    }
+
+    // --- Tab Tiện ích Actions ---
+
+    fun refreshUtilities() {
+        viewModelScope.launch {
+            utilitiesCoordinator.refreshUtilitiesState(allowAdbQueries = true)
+        }
+    }
+
+    fun selectLocalePreset(preset: LocalePreset) {
+        viewModelScope.launch {
+            utilitiesCoordinator.selectLocalePreset(preset)
+        }
+    }
+
+    fun applyVietnameseLocale() {
+        viewModelScope.launch {
+            setBusy(true)
+            val preset = _uiState.value.utilities.setEditState.selectedPreset
+            val res = utilitiesCoordinator.applyVietnameseLocale(preset)
+            setBusy(false)
+            _events.emit(res.getOrElse { it.message ?: "Lỗi áp dụng SetEdit vi-VN." })
+        }
+    }
+
+    fun restoreOriginalLocale() {
+        viewModelScope.launch {
+            setBusy(true)
+            val res = utilitiesCoordinator.restoreOriginalLocale()
+            setBusy(false)
+            _events.emit(res.getOrElse { it.message ?: "Lỗi khôi phục ngôn ngữ gốc." })
+        }
+    }
+
+    fun forceEnglishArabicApps(targets: List<ArabicFixAppTarget> = ArabicFixAppTarget.entries) {
+        viewModelScope.launch {
+            setBusy(true)
+            val res = utilitiesCoordinator.forceEnglishForApps(targets)
+            setBusy(false)
+            _events.emit(res.getOrElse { it.message ?: "Lỗi ép Tiếng Anh (en-US)." })
+        }
+    }
+
+    fun resetArabicAppLocale(target: ArabicFixAppTarget) {
+        viewModelScope.launch {
+            setBusy(true)
+            val res = utilitiesCoordinator.resetAppLocale(target)
+            setBusy(false)
+            _events.emit(res.getOrElse { it.message ?: "Lỗi trả về ngôn ngữ mặc định." })
+        }
+    }
+
+    fun installGlobalApk(target: ArabicFixAppTarget, uri: Uri, uninstallCnFirst: Boolean) {
+        viewModelScope.launch {
+            setBusy(true)
+            val res = utilitiesCoordinator.installGlobalApkForTarget(target, uri, uninstallCnFirst)
+            setBusy(false)
+            _events.emit(res.getOrElse { it.message ?: "Lỗi cài APK Global." })
+        }
+    }
+
+    fun restoreOriginalArabicApp(target: ArabicFixAppTarget) {
+        viewModelScope.launch {
+            setBusy(true)
+            val res = utilitiesCoordinator.restoreOriginalSystemApp(target)
+            setBusy(false)
+            _events.emit(res.getOrElse { it.message ?: "Lỗi khôi phục app gốc." })
+        }
+    }
+
+    fun inspectUserMtzTheme(uri: Uri) {
+        viewModelScope.launch {
+            setBusy(true)
+            val res = utilitiesCoordinator.inspectUserMtz(uri)
+            setBusy(false)
+            res.onSuccess { meta ->
+                _events.emit(
+                    if (meta.isValid) "Đã đọc theme '${meta.title}' (${meta.sanitizedFileName})."
+                    else meta.validationMessage ?: "Tệp .mtz không hợp lệ."
+                )
+            }.onFailure { err ->
+                _events.emit(err.message ?: "Không đọc được file .mtz.")
+            }
+        }
+    }
+
+    fun stageMtzTheme(metadata: MtzThemeMetadata, onReadyToOpen: (Uri?) -> Unit) {
+        viewModelScope.launch {
+            setBusy(true)
+            val res = utilitiesCoordinator.stageMtzTheme(metadata)
+            setBusy(false)
+            res.onSuccess { (msg, shareUri) ->
+                _events.emit(msg)
+                onReadyToOpen(shareUri)
+            }.onFailure { err ->
+                _events.emit(err.message ?: "Không đẩy được tệp .mtz.")
+            }
         }
     }
 
@@ -384,6 +516,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             container.adbKeyStore.clearKeys()
             coordinator.resetPipelineState()
             coordinator.refreshStatuses()
+            utilitiesCoordinator.refreshUtilitiesState(allowAdbQueries = true)
             _uiState.value = _uiState.value.copy(isWaitingForPin = false)
             _events.emit("Đã xóa chứng chỉ ghép đôi TLS cũ.")
         }
@@ -575,6 +708,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             appendLine("In-App FCM Check: reachable=${diag.fcmServerReachable}, latencyMs=${diag.fcmLatencyMs}, network=${diag.networkTypeLabel}")
             appendLine("GMS in MILLET: ${state.liveAudit?.isGmsInMillet}, Bridge in MILLET: ${state.liveAudit?.isBridgeInMillet}, GMS PID: ${state.liveAudit?.gmsPid}, Bucket: ${state.liveAudit?.gmsStandbyBucket}")
             appendLine("MILLET_NO_RESTRICT_APP: ${state.liveAudit?.rawMilletValue ?: "<empty>"}")
+            val util = state.utilities
+            appendLine("System Locales (SetEdit): ${util.setEditState.currentSystemLocales ?: "<empty>"} | Effective: ${util.setEditState.deviceEffectiveLocales} | Snapshot: ${util.setEditState.originalSnapshotLocales ?: "<none>"}")
+            util.arabicApps.forEach { appItem ->
+                appendLine("Arabic Target ${appItem.target.packageName}: installed=${appItem.isInstalled}, ver=${appItem.versionName ?: "-"}, perAppLocale=${appItem.currentPerAppLocale ?: "<default>"}")
+            }
             appendLine("--- Activity Logs (${state.logs.size}) ---")
             state.logs.forEach { log ->
                 appendLine("${fmt.format(Date(log.timestampMillis))} [${log.triggerSource}][${log.status}] ${log.ruleId} (${log.targetPackage}): ${log.message}")

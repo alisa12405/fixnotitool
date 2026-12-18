@@ -43,6 +43,11 @@ class GuardPreferencesStore(private val context: Context) {
         val CHECK_GOOGLE_BASIC = booleanPreferencesKey("check_google_basic")
         val CHECK_CHAT_AUTOSTART_BATTERY = booleanPreferencesKey("check_chat_autostart_battery")
         val CHECK_CHAT_RECENTS_NOTI = booleanPreferencesKey("check_chat_recents_noti")
+
+        val HAS_LOCALE_SNAPSHOT = booleanPreferencesKey("has_locale_snapshot")
+        val ORIGINAL_SYSTEM_LOCALES = stringPreferencesKey("original_system_locales")
+        val PREFERRED_LOCALE_PRESET = stringPreferencesKey("preferred_locale_preset")
+        val LAST_STAGED_THEME_PATH = stringPreferencesKey("last_staged_theme_path")
     }
 
     companion object {
@@ -95,6 +100,22 @@ class GuardPreferencesStore(private val context: Context) {
         )
     }
 
+    val hasLocaleSnapshotFlow: Flow<Boolean> = context.guardDataStore.data.map { prefs ->
+        prefs[Keys.HAS_LOCALE_SNAPSHOT] ?: false
+    }
+
+    val originalSystemLocalesFlow: Flow<String?> = context.guardDataStore.data.map { prefs ->
+        prefs[Keys.ORIGINAL_SYSTEM_LOCALES]
+    }
+
+    val preferredLocalePresetFlow: Flow<String> = context.guardDataStore.data.map { prefs ->
+        prefs[Keys.PREFERRED_LOCALE_PRESET] ?: "vi-VN"
+    }
+
+    val lastStagedThemePathFlow: Flow<String?> = context.guardDataStore.data.map { prefs ->
+        prefs[Keys.LAST_STAGED_THEME_PATH]
+    }
+
     val checklistFlow: Flow<ManualChecklistState> = context.guardDataStore.data.map { prefs ->
         ManualChecklistState(
             bridgeAutostartDone = prefs[Keys.CHECK_BRIDGE_AUTOSTART] ?: false,
@@ -111,6 +132,10 @@ class GuardPreferencesStore(private val context: Context) {
     suspend fun getSensitivePackages(): Set<String> = sensitivePackagesFlow.first()
     suspend fun getSnapshot(): SystemSnapshot? = snapshotFlow.first()
     suspend fun isPendingWifiRecovery(): Boolean = pendingWifiRecoveryFlow.first()
+    suspend fun hasLocaleSnapshot(): Boolean = hasLocaleSnapshotFlow.first()
+    suspend fun getOriginalSystemLocales(): String? = originalSystemLocalesFlow.first()
+    suspend fun getPreferredLocalePreset(): String = preferredLocalePresetFlow.first()
+    suspend fun getLastStagedThemePath(): String? = lastStagedThemePathFlow.first()
 
     suspend fun updateGuardConfig(transform: (GuardConfig) -> GuardConfig) {
         val current = getGuardConfig()
@@ -183,6 +208,38 @@ class GuardPreferencesStore(private val context: Context) {
             prefs[Keys.CHECK_GOOGLE_BASIC] = updated.googleBasicServicesDone
             prefs[Keys.CHECK_CHAT_AUTOSTART_BATTERY] = updated.chatAppsAutostartAndBatteryDone
             prefs[Keys.CHECK_CHAT_RECENTS_NOTI] = updated.chatAppsRecentsAndNotiStyleDone
+        }
+    }
+
+    suspend fun saveOriginalLocalesSnapshotIfAbsent(raw: String?) {
+        context.guardDataStore.edit { prefs ->
+            if (prefs[Keys.HAS_LOCALE_SNAPSHOT] == true) return@edit
+            prefs[Keys.HAS_LOCALE_SNAPSHOT] = true
+            val normalized = raw?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            if (normalized != null) {
+                prefs[Keys.ORIGINAL_SYSTEM_LOCALES] = normalized
+            } else {
+                prefs.remove(Keys.ORIGINAL_SYSTEM_LOCALES)
+            }
+        }
+    }
+
+    suspend fun clearOriginalLocalesSnapshot() {
+        context.guardDataStore.edit { prefs ->
+            prefs.remove(Keys.HAS_LOCALE_SNAPSHOT)
+            prefs.remove(Keys.ORIGINAL_SYSTEM_LOCALES)
+        }
+    }
+
+    suspend fun setPreferredLocalePreset(tag: String) {
+        context.guardDataStore.edit { prefs ->
+            prefs[Keys.PREFERRED_LOCALE_PRESET] = tag
+        }
+    }
+
+    suspend fun setLastStagedThemePath(path: String) {
+        context.guardDataStore.edit { prefs ->
+            prefs[Keys.LAST_STAGED_THEME_PATH] = path
         }
     }
 }

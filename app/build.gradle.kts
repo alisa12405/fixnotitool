@@ -40,6 +40,9 @@ android {
         compose = true
         buildConfig = true
     }
+    androidResources {
+        noCompress += "mtz"
+    }
     packaging {
         resources {
             excludes += setOf(

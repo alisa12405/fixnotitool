@@ -3,4 +3,7 @@
     <cache-path
         name="exported_logs"
         path="logs/" />
+    <cache-path
+        name="staged_themes"
+        path="themes/" />
 </paths>

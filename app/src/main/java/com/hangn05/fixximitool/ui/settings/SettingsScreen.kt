@@ -2,11 +2,13 @@ package com.hangn05.fixximitool.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -34,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hangn05.fixximitool.data.hyperos.HyperOsIntentHelper
 import com.hangn05.fixximitool.ui.MainUiState
@@ -125,11 +129,17 @@ fun SettingsScreen(
             OutlinedButton(
                 onClick = { HyperOsIntentHelper.openUsageAccessSettings(context) },
                 shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(46.dp)
+                    .heightIn(min = 46.dp)
             ) {
-                Text("Cấp quyền Usage Access cho Banking Guard (Tùy chọn)")
+                Text(
+                    text = "Cấp Usage Access (Banking Guard)",
+                    maxLines = 2,
+                    textAlign = TextAlign.Center,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 
@@ -162,22 +172,34 @@ fun SettingsScreen(
                 onClick = { confirmRollback = true },
                 enabled = state.snapshot != null && !state.isBusy,
                 shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(46.dp)
+                    .heightIn(min = 46.dp)
             ) {
-                Text("Khôi phục trạng thái gốc (Rollback)")
+                Text(
+                    text = "Khôi phục trạng thái gốc (Rollback)",
+                    maxLines = 2,
+                    textAlign = TextAlign.Center,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedButton(
                 onClick = { confirmResetKeys = true },
                 enabled = state.liveAudit?.stealthStatus?.isTlsKeyStored == true && !state.isBusy,
                 shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(46.dp)
+                    .heightIn(min = 46.dp)
             ) {
-                Text("Xóa chứng chỉ ghép đôi Wireless ADB")
+                Text(
+                    text = "Xóa chứng chỉ ghép đôi Wireless ADB",
+                    maxLines = 2,
+                    textAlign = TextAlign.Center,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 

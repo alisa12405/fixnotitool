@@ -1,16 +1,23 @@
 package com.hangn05.fixximitool.ui.apps
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,28 +25,37 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.hangn05.fixximitool.data.hyperos.HyperOsIntentHelper
+import androidx.core.graphics.drawable.toBitmap
 import com.hangn05.fixximitool.domain.model.AppInfoItem
 import com.hangn05.fixximitool.ui.MainUiState
 import com.hangn05.fixximitool.ui.MainViewModel
@@ -48,15 +64,9 @@ import com.hangn05.fixximitool.ui.theme.GradientPillButton
 import com.hangn05.fixximitool.ui.theme.LocalFixXimiPalette
 import com.hangn05.fixximitool.ui.theme.SwissCard
 import com.hangn05.fixximitool.ui.theme.SwissStatusPill
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-private enum class AppFilter(val label: String) {
-    ALL("Tất cả"),
-    RECOMMENDED("Chat & Bank"),
-    GUARDED("Đang bảo vệ"),
-    BANKING_GUARD("Ngân hàng / VNeID")
-}
-
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppsScreen(
     state: MainUiState,
@@ -66,23 +76,17 @@ fun AppsScreen(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalFixXimiPalette.current
-    var query by remember { mutableStateOf("") }
-    var filter by remember {
-        mutableStateOf(if (cameFromFixPrompt) AppFilter.RECOMMENDED else AppFilter.ALL)
+    var showAddMoreDialog by remember { mutableStateOf(false) }
+
+    val displayedApps = remember(state.apps) {
+        state.apps.filter { app ->
+            !app.isCoreGoogleService && (app.isRecommendedMessagingOrBank || app.isEnabledForGuard)
+        }
     }
 
-    val filtered = remember(state.apps, query, filter) {
+    val otherApps = remember(state.apps) {
         state.apps.filter { app ->
-            val matchesQuery = query.isBlank() ||
-                app.appName.contains(query, ignoreCase = true) ||
-                app.packageName.contains(query, ignoreCase = true)
-            val matchesFilter = when (filter) {
-                AppFilter.ALL -> true
-                AppFilter.RECOMMENDED -> app.isCoreGoogleService || app.isRecommendedMessagingOrBank
-                AppFilter.GUARDED -> app.isEnabledForGuard
-                AppFilter.BANKING_GUARD -> app.isSensitiveBankingApp
-            }
-            matchesQuery && matchesFilter
+            !app.isCoreGoogleService && !app.isRecommendedMessagingOrBank && !app.isEnabledForGuard
         }
     }
 
@@ -104,7 +108,7 @@ fun AppsScreen(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "Hãy gạt chọn các app cần nhận thông báo (Zalo, Messenger, Gmail...) rồi bấm Bắt đầu thực hiện ở bên dưới.",
+                        text = "Tích chọn các ứng dụng bạn muốn nhận thông báo nhanh (Zalo, Messenger, Gmail...) rồi bấm nút Fix ở dưới.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White,
                         fontWeight = FontWeight.Medium
@@ -113,147 +117,319 @@ fun AppsScreen(
             }
         }
 
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            placeholder = { Text("Tìm tên app hoặc package...") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AppFilter.entries.forEach { f ->
-                FilterChip(
-                    selected = filter == f,
-                    onClick = { filter = f },
-                    label = { Text(f.label) }
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        ) {
-            items(filtered, key = { it.packageName }) { app ->
-                AppItemCard(
-                    app = app,
-                    onToggleGuard = { enabled -> viewModel.toggleAppGuard(app.packageName, enabled) },
-                    onToggleSensitive = { sensitive ->
-                        viewModel.toggleSensitiveApp(app.packageName, sensitive)
+        // Compact header + "Chọn thêm app" button
+        SwissCard(borderColor = palette.brand.copy(alpha = 0.25f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Ứng dụng phổ biến",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = "Google Services (GMS/GSF) luôn được bảo vệ tự động",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                SwissStatusPill(
+                    text = "${state.selectedUserAppCount} đã chọn",
+                    containerColor = if (state.selectedUserAppCount > 0) {
+                        palette.brandContainer
+                    } else {
+                        palette.surfaceMuted
+                    },
+                    contentColor = if (state.selectedUserAppCount > 0) {
+                        palette.onBrandContainer
+                    } else {
+                        palette.textSecondary
                     }
                 )
+            }
+
+            if (otherApps.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { showAddMoreDialog = true },
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 42.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Chọn thêm app khác (${otherApps.size})",
+                        maxLines = 2,
+                        textAlign = TextAlign.Center,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        if (displayedApps.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "Chưa có ứng dụng phổ biến nào được cài đặt",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    if (otherApps.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = { showAddMoreDialog = true },
+                            shape = CircleShape
+                        ) {
+                            Text("Chọn thêm app từ danh sách")
+                        }
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                items(displayedApps, key = { it.packageName }) { app ->
+                    CompactSelectableAppRow(
+                        app = app,
+                        onToggle = { viewModel.toggleAppGuard(app.packageName, !app.isEnabledForGuard) }
+                    )
+                }
             }
         }
 
         AnimatedVisibility(visible = state.selectedUserAppCount > 0 && state.isConnectedOrReady) {
             Spacer(modifier = Modifier.height(10.dp))
             GradientPillButton(
-                text = "Đã chọn ${state.selectedUserAppCount} app • Bắt đầu thực hiện",
+                text = "Fix ${state.selectedUserAppCount} app đã chọn",
                 gradientColors = listOf(Color(0xFF059669), Color(0xFF06B6D4), Color(0xFF3B82F6)),
                 trailingIcon = Icons.AutoMirrored.Filled.ArrowForward,
                 onClick = onStartFixFromApps
             )
         }
     }
+
+    if (showAddMoreDialog) {
+        val initialExtraPackages = remember(showAddMoreDialog) {
+            state.apps
+                .filter { !it.isCoreGoogleService && !it.isRecommendedMessagingOrBank }
+                .map { it.packageName }
+                .toSet()
+        }
+        val extraCandidates = remember(state.apps, initialExtraPackages) {
+            state.apps.filter { initialExtraPackages.contains(it.packageName) }
+        }
+        AddMoreAppsDialog(
+            apps = extraCandidates,
+            onToggleApp = { pkg, enabled -> viewModel.toggleAppGuard(pkg, enabled) },
+            onDismiss = { showAddMoreDialog = false }
+        )
+    }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AppItemCard(
+private fun CompactSelectableAppRow(
     app: AppInfoItem,
-    onToggleGuard: (Boolean) -> Unit,
-    onToggleSensitive: (Boolean) -> Unit
+    onToggle: () -> Unit
 ) {
-    val context = LocalContext.current
     val palette = LocalFixXimiPalette.current
+    val context = LocalContext.current
+    val appIconBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = app.packageName) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                context.packageManager
+                    .getApplicationIcon(app.packageName)
+                    .toBitmap(width = 96, height = 96)
+                    .asImageBitmap()
+            }.getOrNull()
+        }
+    }
 
-    SwissCard(
-        containerColor = if (app.isEnabledForGuard && !app.isCoreGoogleService) {
-            palette.brandCardSurface
-        } else {
-            palette.surface
-        },
-        borderColor = if (app.isEnabledForGuard) palette.brand.copy(alpha = 0.35f) else palette.border
+    val selected = app.isEnabledForGuard
+    Surface(
+        color = if (selected) palette.brandCardSurface else palette.surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) palette.brand.copy(alpha = 0.55f) else palette.border
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onToggle)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val iconBmp = appIconBitmap
+            if (iconBmp != null) {
+                Image(
+                    bitmap = iconBmp,
+                    contentDescription = app.appName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.brandContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = app.appName.take(1).uppercase(),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.onBrandContainer
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = app.appName,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.textPrimary
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = app.packageName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.textSecondary
-                )
+                if (app.milletProtected) {
+                    Text(
+                        text = "Đã bảo vệ nền & thông báo",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.success
+                    )
+                }
             }
-            Switch(
-                checked = app.isEnabledForGuard,
-                enabled = !app.isCoreGoogleService,
-                onCheckedChange = onToggleGuard
-            )
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            SwissStatusPill(
-                text = if (app.milletProtected) "MILLET: OK" else "MILLET: Chưa",
-                containerColor = if (app.milletProtected) palette.successContainer else palette.surfaceMuted,
-                contentColor = if (app.milletProtected) palette.onSuccessContainer else palette.textSecondary
-            )
-            if (app.isCoreGoogleService) {
-                SwissStatusPill(
-                    text = "Google Core",
-                    containerColor = palette.brandContainer,
-                    contentColor = palette.onBrandContainer
-                )
-            }
-            if (app.isSensitiveBankingApp) {
-                SwissStatusPill(
-                    text = "Banking Guard",
-                    containerColor = palette.warningContainer,
-                    contentColor = palette.onWarningContainer
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = { HyperOsIntentHelper.openMiuiBatterySaver(context, app.packageName) },
-                shape = CircleShape
+
+            Spacer(modifier = Modifier.width(10.dp))
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) palette.brand else Color.Transparent)
+                    .border(
+                        width = if (selected) 0.dp else 1.8.dp,
+                        color = if (selected) Color.Transparent else palette.border,
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                Text("Pin")
-            }
-            OutlinedButton(
-                onClick = { HyperOsIntentHelper.openAutostartSettings(context, app.packageName) },
-                shape = CircleShape
-            ) {
-                Text("Autostart")
-            }
-            OutlinedButton(
-                onClick = { HyperOsIntentHelper.openAppNotificationSettings(context, app.packageName) },
-                shape = CircleShape
-            ) {
-                Text("Thông báo")
-            }
-            if (!app.isCoreGoogleService) {
-                TextButton(onClick = { onToggleSensitive(!app.isSensitiveBankingApp) }) {
-                    Text(if (app.isSensitiveBankingApp) "Bỏ Bank Guard" else "Đánh dấu Bank/VNeID")
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = "Đã chọn",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
         }
     }
+}
+
+@Composable
+private fun AddMoreAppsDialog(
+    apps: List<AppInfoItem>,
+    onToggleApp: (String, Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalFixXimiPalette.current
+    var query by remember { mutableStateOf("") }
+
+    val filtered = remember(apps, query) {
+        if (query.isBlank()) {
+            apps
+        } else {
+            apps.filter {
+                it.appName.contains(query, ignoreCase = true) ||
+                    it.packageName.contains(query, ignoreCase = true)
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Chọn thêm ứng dụng",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    placeholder = { Text("Tìm tên app...") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                if (filtered.isEmpty()) {
+                    Text(
+                        text = "Không tìm thấy ứng dụng phù hợp.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary,
+                        modifier = Modifier.padding(vertical = 16.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                    ) {
+                        items(filtered, key = { it.packageName }) { app ->
+                            CompactSelectableAppRow(
+                                app = app,
+                                onToggle = { onToggleApp(app.packageName, !app.isEnabledForGuard) }
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                shape = CircleShape
+            ) {
+                Text("Xong")
+            }
+        }
+    )
 }

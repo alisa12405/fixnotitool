@@ -22,10 +22,14 @@ interface DebugFlagBackend {
     fun hasWriteSecureSettings(): Boolean
     fun hasDumpPermission(): Boolean
     fun setDebugFlags(devOptions: Boolean, adb: Boolean, adbWifi: Boolean): Boolean
+    fun disableAllDebuggingFlags(): Boolean
+    fun disableDeveloperOptions(): Boolean
+    fun areExtraDebuggingFlagsClean(): Boolean = true
     fun isWifiConnected(): Boolean
     fun isSensitiveAppInForeground(sensitivePackages: Set<String>): Boolean
     fun tryDirectMilletWrite(mergedCsv: String): Boolean
     fun readDirectMilletValue(): String?
+    fun readDirectSystemLocales(): String? = null
 }
 
 class AndroidDebugFlagBackend(private val context: Context) : DebugFlagBackend {
@@ -55,11 +59,73 @@ class AndroidDebugFlagBackend(private val context: Context) : DebugFlagBackend {
         if (!hasWriteSecureSettings()) return false
         return runCatching {
             val cr = context.contentResolver
-            Settings.Global.putInt(cr, "adb_wifi_enabled", if (adbWifi) 1 else 0)
-            Settings.Global.putInt(cr, Settings.Global.ADB_ENABLED, if (adb) 1 else 0)
-            Settings.Global.putInt(cr, "development_settings_enabled", if (devOptions) 1 else 0)
+            if (devOptions) {
+                // Enable Developer Options first so AdbService accepts adb_wifi_enabled = 1
+                Settings.Global.putInt(cr, "development_settings_enabled", 1)
+                Settings.Global.putInt(cr, Settings.Global.ADB_ENABLED, if (adb) 1 else 0)
+                Settings.Global.putInt(cr, "adb_wifi_enabled", if (adbWifi) 1 else 0)
+            } else {
+                Settings.Global.putInt(cr, "adb_wifi_enabled", if (adbWifi) 1 else 0)
+                Settings.Global.putInt(cr, Settings.Global.ADB_ENABLED, if (adb) 1 else 0)
+                Settings.Global.putInt(cr, "development_settings_enabled", 0)
+            }
             true
         }.getOrDefault(false)
+    }
+
+    override fun disableAllDebuggingFlags(): Boolean {
+        if (!hasWriteSecureSettings()) return false
+        val coreOk = runCatching {
+            val cr = context.contentResolver
+            Settings.Global.putInt(cr, "adb_wifi_enabled", 0)
+            Settings.Global.putInt(cr, Settings.Global.ADB_ENABLED, 0)
+            true
+        }.getOrDefault(false)
+        if (!coreOk) return false
+
+        // Best-effort clear auxiliary debugging switches before hiding Developer Options
+        runCatching {
+            val cr = context.contentResolver
+            Settings.Global.putInt(cr, "wait_for_debugger", 0)
+            Settings.Global.putString(cr, "debug_app", null)
+            Settings.Global.putInt(cr, "debug_view_attributes", 0)
+            Settings.Global.putInt(cr, "enable_gpu_debug_layers", 0)
+            Settings.Global.putInt(cr, "bugreport_in_power_menu", 0)
+            Settings.Global.putInt(cr, "adb_notification_shown", 0)
+        }
+        runCatching {
+            Settings.Secure.putInt(context.contentResolver, "mock_location", 0)
+        }
+        return true
+    }
+
+    override fun disableDeveloperOptions(): Boolean {
+        if (!hasWriteSecureSettings()) return false
+        return runCatching {
+            Settings.Global.putInt(context.contentResolver, "development_settings_enabled", 0)
+            true
+        }.getOrDefault(false)
+    }
+
+    override fun areExtraDebuggingFlagsClean(): Boolean {
+        val cr = context.contentResolver
+        val waitDbg = runCatching {
+            Settings.Global.getInt(cr, "wait_for_debugger", 0)
+        }.getOrDefault(0) == 0
+        val debugAppRaw = runCatching {
+            Settings.Global.getString(cr, "debug_app")
+        }.getOrNull()?.trim()
+        val debugAppClean = debugAppRaw.isNullOrEmpty() || debugAppRaw.equals("null", ignoreCase = true)
+        val viewAttrs = runCatching {
+            Settings.Global.getInt(cr, "debug_view_attributes", 0)
+        }.getOrDefault(0) == 0
+        val gpuLayers = runCatching {
+            Settings.Global.getInt(cr, "enable_gpu_debug_layers", 0)
+        }.getOrDefault(0) == 0
+        val mockLocation = runCatching {
+            Settings.Secure.getInt(cr, "mock_location", 0)
+        }.getOrDefault(0) == 0
+        return waitDbg && debugAppClean && viewAttrs && gpuLayers && mockLocation
     }
 
     override fun isWifiConnected(): Boolean {
@@ -102,6 +168,10 @@ class AndroidDebugFlagBackend(private val context: Context) : DebugFlagBackend {
     override fun readDirectMilletValue(): String? = runCatching {
         Settings.System.getString(context.contentResolver, "MILLET_NO_RESTRICT_APP")
     }.getOrNull()
+
+    override fun readDirectSystemLocales(): String? = runCatching {
+        Settings.System.getString(context.contentResolver, "system_locales")
+    }.getOrNull()
 }
 
 /**
@@ -123,27 +193,57 @@ class StealthBurstExecutor(
         isTlsKeyStored = hasStoredKeys()
     )
 
-    fun enterStealthMode(): Result<StealthStatus> {
+    fun isFullyBankingSafe(): Boolean =
+        readStealthStatus().isBankingSafe && backend.areExtraDebuggingFlagsClean()
+
+    suspend fun enterStealthMode(): Result<StealthStatus> {
         if (!backend.hasWriteSecureSettings()) {
             return Result.failure(
                 IllegalStateException("Chưa có quyền WRITE_SECURE_SETTINGS. Hãy chạy Bootstrap trước.")
             )
         }
-        val written = backend.setDebugFlags(devOptions = false, adb = false, adbWifi = false)
-        if (!written) {
-            return Result.failure(IllegalStateException("Không thể ghi Settings.Global để tắt Debug."))
+        return shutdownDebuggingThenDeveloperOptions()
+    }
+
+    private suspend fun shutdownDebuggingThenDeveloperOptions(): Result<StealthStatus> {
+        repeat(2) {
+            // Phase 1: Turn off ALL debugging flags first while development_settings_enabled stays untouched
+            runCatching { disconnectLocalAdb() }
+            if (!backend.disableAllDebuggingFlags()) {
+                return Result.failure(IllegalStateException("Không thể ghi Settings.Global để tắt toàn bộ Gỡ lỗi."))
+            }
+            delay(250L)
+
+            var polls = 0
+            while ((backend.isAdbWifiEnabled() || backend.isAdbEnabled()) && polls < 8) {
+                backend.disableAllDebuggingFlags()
+                delay(200L)
+                polls++
+            }
+            if (!backend.isAdbWifiEnabled() && !backend.isAdbEnabled()) {
+                // Allow adbd / AdbService a settle window before hiding Developer Options
+                delay(300L)
+            }
+
+            // Phase 2: Disable Developer Options only AFTER debugging flags are confirmed 0
+            if (!backend.disableDeveloperOptions()) {
+                return Result.failure(IllegalStateException("Đã tắt Gỡ lỗi nhưng không ghi được development_settings_enabled=0."))
+            }
+            delay(350L)
+
+            val verified = readStealthStatus()
+            if (verified.isBankingSafe) {
+                return Result.success(verified)
+            }
         }
-        val verified = readStealthStatus()
-        return if (verified.isBankingSafe) {
-            Result.success(verified)
-        } else {
-            Result.failure(
-                IllegalStateException(
-                    "Đã gửi lệnh tắt nhưng cờ hệ thống chưa về 0 " +
-                        "(dev=${verified.devOptionsEnabled}, adb=${verified.adbEnabled}, wifi=${verified.adbWifiEnabled})."
-                )
+
+        val finalStatus = readStealthStatus()
+        return Result.failure(
+            IllegalStateException(
+                "Đã gửi lệnh tắt 2 bước nhưng cờ hệ thống chưa về 0 " +
+                    "(dev=${finalStatus.devOptionsEnabled}, adb=${finalStatus.adbEnabled}, wifi=${finalStatus.adbWifiEnabled})."
             )
-        }
+        )
     }
 
     fun tryFastPathMilletWrite(requiredPackages: Iterable<String>): Boolean {
@@ -210,9 +310,52 @@ class StealthBurstExecutor(
             Result.failure(t)
         } finally {
             if (enabledTemporaryAdb || wasAlreadyBankingSafe) {
-                runCatching { disconnectLocalAdb() }
-                backend.setDebugFlags(devOptions = false, adb = false, adbWifi = false)
+                shutdownDebuggingThenDeveloperOptions()
             }
+        }
+    }
+
+    /**
+     * Explicitly re-enables Developer Options + USB/Wireless ADB and reconnects Local ADB,
+     * keeping Debug flags ON so the user can perform multiple operations until turning Stealth Mode on.
+     */
+    suspend fun enableDebugAndReconnect(enableUsbAdb: Boolean = true): Result<StealthStatus> {
+        if (!backend.hasWriteSecureSettings()) {
+            return Result.failure(
+                IllegalStateException("Chưa có quyền WRITE_SECURE_SETTINGS. Cần ghép đôi 1 lần trước.")
+            )
+        }
+        if (!hasStoredKeys()) {
+            return Result.failure(
+                IllegalStateException("Chưa có chứng chỉ ghép đôi TLS. Hãy kết nối bằng mã PIN ở bước 1.")
+            )
+        }
+        if (!backend.isWifiConnected()) {
+            return Result.failure(
+                IllegalStateException("Cần kết nối Wi-Fi để bật lại Gỡ lỗi không dây (Wireless Debugging).")
+            )
+        }
+        val written = backend.setDebugFlags(
+            devOptions = true,
+            adb = enableUsbAdb,
+            adbWifi = true
+        )
+        if (!written) {
+            return Result.failure(
+                IllegalStateException("Không ghi được cờ bật lại Gỡ lỗi qua Settings.Global.")
+            )
+        }
+        delay(1_500L)
+        val connected = connectLocalAdb()
+        val verified = readStealthStatus()
+        return if (connected) {
+            Result.success(verified)
+        } else {
+            Result.failure(
+                IllegalStateException(
+                    "Đã bật lại Gỡ lỗi (Dev=1, WiFi_ADB=${if (verified.adbWifiEnabled) "1" else "0"}) nhưng chưa tự nối được cổng ADB. Hãy nhấn 'Kết nối lại' hoặc kiểm tra Wi-Fi."
+                )
+            )
         }
     }
 }

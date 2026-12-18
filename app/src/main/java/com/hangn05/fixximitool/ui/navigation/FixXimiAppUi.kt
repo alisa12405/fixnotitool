@@ -201,7 +201,7 @@ fun FixXimiAppUi(viewModel: MainViewModel) {
                 },
                 modifier = modifier
             )
-            MainTab.UTILITIES -> UtilitiesScreen(modifier = modifier)
+            MainTab.UTILITIES -> UtilitiesScreen(state = state, viewModel = viewModel, modifier = modifier)
             MainTab.DIAGNOSTICS -> DiagnosticsScreen(state = state, viewModel = viewModel, modifier = modifier)
             MainTab.SETTINGS -> SettingsScreen(state = state, viewModel = viewModel, modifier = modifier)
         }

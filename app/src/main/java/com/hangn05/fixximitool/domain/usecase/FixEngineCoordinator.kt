@@ -143,6 +143,12 @@ class FixEngineCoordinator(
         ok
     }
 
+    private data class PackageFixOutcome(
+        val ok: Boolean,
+        val skipped: Boolean,
+        val missingParts: List<String> = emptyList()
+    )
+
     suspend fun bootstrapAndApplyAll(triggerSource: String = "MANUAL"): Result<String> {
         val initialSteps = listOf(
             FixStepItem("step_bootstrap", "1. Cấp quyền hệ thống & Chụp Snapshot"),
@@ -154,7 +160,7 @@ class FixEngineCoordinator(
         _pipelineState.value = FixPipelineState(
             isRunning = true,
             progress = 0.05f,
-            currentMessage = "Đang chuẩn bị kết nối Local ADB...",
+            currentMessage = "Đang kiểm tra kết nối Local ADB...",
             steps = initialSteps
         )
 
@@ -164,40 +170,31 @@ class FixEngineCoordinator(
                     val targets = buildTargetPackages()
                     val alreadyConnected = shellEngine.isConnected() || shellEngine.connectTlsAuto(4_000L)
 
-                    if (alreadyConnected) {
-                        _adbStatus.value = EmbeddedAdbStatus.CONNECTED_READY
-                        val summary = applyAllRulesOverActiveAdb(triggerSource, targets, trackPipeline = true)
-                        auditLiveState()
-                        refreshBridgeHealth()
-                        return@withContext summary
-                    }
-
-                    // If in Stealth mode (Wireless Debugging OFF), perform ephemeral burst if eligible
-                    val config = prefsStore.getGuardConfig()
-                    val sensitive = prefsStore.getSensitivePackages()
-                    _adbStatus.value = EmbeddedAdbStatus.STEALTH_BURSTING
-                    val burstResult = stealthExecutor.executeWithStealthBurst(
-                        bankingGuardEnabled = config.bankingForegroundGuardEnabled,
-                        sensitivePackages = sensitive
-                    ) {
-                        applyAllRulesOverActiveAdb(triggerSource, targets, trackPipeline = true).getOrThrow()
-                    }
-                    if (burstResult.isFailure) {
-                        val errMsg = burstResult.exceptionOrNull()?.message ?: "Không kết nối được Local ADB."
+                    if (!alreadyConnected) {
+                        val isBankingSafe = stealthExecutor.readStealthStatus().isBankingSafe
+                        val errMsg = if (isBankingSafe) {
+                            "Local ADB đang tắt (Chế độ An toàn). Hãy nhấn 'Bật lại Gỡ lỗi & Tự kết nối lại' ở mục 1 trước khi chạy."
+                        } else {
+                            "Không kết nối được Local ADB. Hãy nhấn 'Kết nối lại' ở mục 1 hoặc kiểm tra Gỡ lỗi không dây."
+                        }
+                        _adbStatus.value = if (isBankingSafe) {
+                            EmbeddedAdbStatus.STEALTH_IDLE
+                        } else {
+                            EmbeddedAdbStatus.UNPAIRED
+                        }
                         _pipelineState.value = _pipelineState.value.copy(
                             isRunning = false,
                             currentMessage = errMsg,
                             errorMessage = errMsg
                         )
+                        return@withContext Result.failure(IllegalStateException(errMsg))
                     }
-                    _adbStatus.value = if (stealthExecutor.readStealthStatus().isBankingSafe) {
-                        EmbeddedAdbStatus.STEALTH_IDLE
-                    } else {
-                        EmbeddedAdbStatus.CONNECTED_READY
-                    }
+
+                    _adbStatus.value = EmbeddedAdbStatus.CONNECTED_READY
+                    val summary = applyAllRulesOverActiveAdb(triggerSource, targets, trackPipeline = true)
                     auditLiveState()
                     refreshBridgeHealth()
-                    burstResult
+                    summary
                 } catch (t: Throwable) {
                     val errMsg = t.message ?: "Lỗi thực thi không xác định."
                     _pipelineState.value = _pipelineState.value.copy(
@@ -310,9 +307,80 @@ class FixEngineCoordinator(
         }
     }
 
+    suspend fun enableAndReconnectWirelessAdb(): Result<String> = operationMutex.withLock {
+        withContext(Dispatchers.IO) {
+            if (shellEngine.isConnected()) {
+                _adbStatus.value = EmbeddedAdbStatus.CONNECTED_READY
+                auditDb.insert(
+                    triggerSource = "REENABLE_ADB",
+                    targetPackage = context.packageName,
+                    ruleId = "RULE_REENABLE_ADB",
+                    status = "SKIPPED",
+                    message = "Local ADB đã kết nối sẵn — Bỏ qua bật lại."
+                )
+                auditLiveState()
+                refreshBridgeHealth()
+                return@withContext Result.success("Local ADB đã kết nối sẵn — Bỏ qua.")
+            }
+
+            if (debugBackend.isAdbWifiEnabled() && shellEngine.connectTlsAuto(5_000L)) {
+                _adbStatus.value = EmbeddedAdbStatus.CONNECTED_READY
+                auditDb.insert(
+                    triggerSource = "REENABLE_ADB",
+                    targetPackage = context.packageName,
+                    ruleId = "RULE_REENABLE_ADB",
+                    status = "SUCCESS",
+                    message = "Wireless Debugging đã bật sẵn, đã tự kết nối lại Local ADB thành công."
+                )
+                auditLiveState()
+                refreshBridgeHealth()
+                return@withContext Result.success("Đã tự động kết nối lại Local ADB (UID 2000).")
+            }
+
+            val res = stealthExecutor.enableDebugAndReconnect(enableUsbAdb = true)
+            if (res.isSuccess) {
+                _adbStatus.value = EmbeddedAdbStatus.CONNECTED_READY
+                auditDb.insert(
+                    triggerSource = "REENABLE_ADB",
+                    targetPackage = "Settings.Global",
+                    ruleId = "RULE_REENABLE_ADB",
+                    status = "SUCCESS",
+                    message = "Đã bật lại Gỡ lỗi USB / Wireless Debugging & tự kết nối lại Local ADB."
+                )
+                auditLiveState()
+                refreshBridgeHealth()
+                Result.success("Đã bật lại Gỡ lỗi & tự động kết nối Local ADB thành công.")
+            } else {
+                val msg = res.exceptionOrNull()?.message ?: "Không bật lại được Gỡ lỗi."
+                auditDb.insert(
+                    triggerSource = "REENABLE_ADB",
+                    targetPackage = "Settings.Global",
+                    ruleId = "RULE_REENABLE_ADB",
+                    status = "FAILED",
+                    message = msg
+                )
+                auditLiveState()
+                Result.failure(IllegalStateException(msg))
+            }
+        }
+    }
+
     suspend fun enterStealthMode(): Result<String> = operationMutex.withLock {
         withContext(Dispatchers.IO) {
-            shellEngine.disconnect()
+            if (stealthExecutor.isFullyBankingSafe()) {
+                shellEngine.disconnect()
+                _adbStatus.value = EmbeddedAdbStatus.STEALTH_IDLE
+                auditDb.insert(
+                    triggerSource = "STEALTH_MODE",
+                    targetPackage = "Settings.Global",
+                    ruleId = "RULE_STEALTH_HIDE_DEBUG",
+                    status = "SKIPPED",
+                    message = "Toàn bộ cờ Gỡ lỗi & Tùy chọn nhà phát triển đã tắt sẵn từ trước — Bỏ qua."
+                )
+                auditLiveState(allowAdbQueries = false)
+                refreshBridgeHealth(allowAdbQueries = false)
+                return@withContext Result.success("Toàn bộ Gỡ lỗi & Tùy chọn nhà phát triển đã tắt sẵn — Bỏ qua.")
+            }
             val res = stealthExecutor.enterStealthMode()
             if (res.isSuccess) {
                 _adbStatus.value = EmbeddedAdbStatus.STEALTH_IDLE
@@ -321,10 +389,11 @@ class FixEngineCoordinator(
                     targetPackage = "Settings.Global",
                     ruleId = "RULE_STEALTH_HIDE_DEBUG",
                     status = "SUCCESS",
-                    message = "Đã tắt hoàn toàn adb_wifi_enabled=0, adb_enabled=0, development_settings_enabled=0 (An toàn Ngân hàng / VNeID)."
+                    message = "Hoàn tất 2 bước: (1) Đã tắt toàn bộ Gỡ lỗi (WiFi_ADB=0, USB_ADB=0, Debug phụ=0) -> (2) Đã tắt Tùy chọn nhà phát triển (DevOptions=0). An toàn Ngân hàng / VNeID."
                 )
-                auditLiveState()
-                Result.success("Đã tắt sạch Gỡ lỗi USB & Tùy chọn nhà phát triển.")
+                auditLiveState(allowAdbQueries = false)
+                refreshBridgeHealth(allowAdbQueries = false)
+                Result.success("Đã tắt sạch 2 bước: toàn bộ Gỡ lỗi -> Tùy chọn nhà phát triển! Hãy vuốt đóng app Ngân hàng/VNeID rồi mở lại.")
             } else {
                 val msg = res.exceptionOrNull()?.message ?: "Lỗi tắt chế độ nhà phát triển"
                 auditDb.insert(
@@ -334,7 +403,8 @@ class FixEngineCoordinator(
                     status = "FAILED",
                     message = msg
                 )
-                auditLiveState()
+                auditLiveState(allowAdbQueries = false)
+                refreshBridgeHealth(allowAdbQueries = false)
                 Result.failure(IllegalStateException(msg))
             }
         }
@@ -484,149 +554,233 @@ class FixEngineCoordinator(
             updatePipelineStep(
                 stepId = "step_bootstrap",
                 status = FixPipelineStepStatus.RUNNING,
-                detail = "Đang cấp WRITE_SECURE_SETTINGS & chụp Snapshot...",
+                detail = "Đang kiểm tra quyền hệ thống & Snapshot...",
                 progress = 0.10f,
-                currentMessage = "Đang cấp quyền hệ thống & chụp Snapshot..."
+                currentMessage = "Đang kiểm tra quyền hệ thống & Snapshot..."
             )
         }
 
-        // 1. Self-bootstrap permanent permissions
-        val permRes = shellEngine.grantSelfPermissions(context.packageName)
-        auditDb.insert(
-            triggerSource = triggerSource,
-            targetPackage = context.packageName,
-            ruleId = "RULE_SELF_BOOTSTRAP",
-            status = if (permRes.exitSuccess) "SUCCESS" else "FAILED",
-            message = if (permRes.exitSuccess) {
-                "Đã tự cấp WRITE_SECURE_SETTINGS & DUMP cho App Cầu Nối."
-            } else {
-                permRes.error ?: "Không cấp được WRITE_SECURE_SETTINGS."
+        // 1. Pre-check & Self-bootstrap permanent permissions
+        val permsAlreadyOk = debugBackend.hasWriteSecureSettings() && debugBackend.hasDumpPermission()
+        var permOk = permsAlreadyOk
+        if (permsAlreadyOk) {
+            auditDb.insert(
+                triggerSource = triggerSource,
+                targetPackage = context.packageName,
+                ruleId = "RULE_SELF_BOOTSTRAP",
+                status = "SKIPPED",
+                message = "Đã có sẵn WRITE_SECURE_SETTINGS & DUMP — Bỏ qua."
+            )
+        } else {
+            val permRes = shellEngine.grantSelfPermissions(context.packageName)
+            permOk = permRes.exitSuccess
+            auditDb.insert(
+                triggerSource = triggerSource,
+                targetPackage = context.packageName,
+                ruleId = "RULE_SELF_BOOTSTRAP",
+                status = if (permRes.exitSuccess) "SUCCESS" else "FAILED",
+                message = if (permRes.exitSuccess) {
+                    "Đã tự cấp WRITE_SECURE_SETTINGS & DUMP cho App Cầu Nối."
+                } else {
+                    permRes.error ?: "Không cấp được WRITE_SECURE_SETTINGS."
+                }
+            )
+            if (permRes.isSecurityException) {
+                _adbStatus.value = EmbeddedAdbStatus.ERROR_SECURITY_SETTINGS
+                val secMsg = "Thiếu quyền 'USB debugging (Security settings)' trong Tùy chọn nhà phát triển."
+                if (trackPipeline) {
+                    updatePipelineStep(
+                        stepId = "step_bootstrap",
+                        status = FixPipelineStepStatus.FAILED,
+                        detail = secMsg,
+                        progress = 0.15f,
+                        currentMessage = secMsg
+                    )
+                    _pipelineState.value = _pipelineState.value.copy(isRunning = false, errorMessage = secMsg)
+                }
+                return Result.failure(SecurityException(secMsg))
             }
-        )
-        if (permRes.isSecurityException) {
-            _adbStatus.value = EmbeddedAdbStatus.ERROR_SECURITY_SETTINGS
-            val secMsg = "Thiếu quyền 'USB debugging (Security settings)' trong Tùy chọn nhà phát triển."
-            if (trackPipeline) {
-                updatePipelineStep(
-                    stepId = "step_bootstrap",
-                    status = FixPipelineStepStatus.FAILED,
-                    detail = secMsg,
-                    progress = 0.15f,
-                    currentMessage = secMsg
-                )
-                _pipelineState.value = _pipelineState.value.copy(isRunning = false, errorMessage = secMsg)
-            }
-            return Result.failure(SecurityException(secMsg))
         }
 
-        // 2. Capture snapshot once before first mutation
+        // 2. Capture snapshot once before first mutation (skip if already saved)
         val rawBefore = shellEngine.getMilletWhitelist().output.takeIf { it.isNotBlank() }
         val dozeBefore = LocalAdbShellEngine.parseDeviceIdleWhitelist(
             shellEngine.getDeviceIdleWhitelist().output
         )
-        prefsStore.saveSnapshotIfAbsent(
-            SystemSnapshot(
-                capturedAtMillis = System.currentTimeMillis(),
-                rawMilletValue = rawBefore,
-                dozeWhitelistedPackages = dozeBefore
+        val snapshotExists = prefsStore.getSnapshot() != null
+        if (!snapshotExists) {
+            prefsStore.saveSnapshotIfAbsent(
+                SystemSnapshot(
+                    capturedAtMillis = System.currentTimeMillis(),
+                    rawMilletValue = rawBefore,
+                    dozeWhitelistedPackages = dozeBefore
+                )
             )
-        )
+        }
 
         if (trackPipeline) {
+            val step1Status = when {
+                permsAlreadyOk && snapshotExists -> FixPipelineStepStatus.SKIPPED
+                permOk -> FixPipelineStepStatus.SUCCESS
+                else -> FixPipelineStepStatus.WARNING
+            }
+            val step1Detail = if (permsAlreadyOk && snapshotExists) {
+                "Đã có sẵn quyền hệ thống & Snapshot — Bỏ qua"
+            } else {
+                "WRITE_SECURE_SETTINGS & Snapshot đã sẵn sàng"
+            }
             updatePipelineStep(
                 stepId = "step_bootstrap",
-                status = if (permRes.exitSuccess) FixPipelineStepStatus.SUCCESS else FixPipelineStepStatus.WARNING,
-                detail = "WRITE_SECURE_SETTINGS & Snapshot đã sẵn sàng",
+                status = step1Status,
+                detail = step1Detail,
                 progress = 0.20f,
-                currentMessage = "Đang thiết lập App Cầu Nối (Bridge 24/7)..."
+                currentMessage = "Đang kiểm tra App Cầu Nối (Bridge 24/7)..."
             )
             updatePipelineStep(
                 stepId = "step_bridge",
                 status = FixPipelineStepStatus.RUNNING,
-                detail = "Đưa FixXimi Tool vào MILLET, Doze & khởi chạy Bridge 24/7...",
+                detail = "Kiểm tra MILLET, Doze & Bridge 24/7...",
                 progress = 0.25f,
                 currentMessage = "Đang bảo vệ App Cầu Nối (Bridge 24/7)..."
             )
         }
 
-        // 3. Safe Merge MILLET_NO_RESTRICT_APP + Read-after-Write Verify
-        val mergedMillet = MilletListParser.merge(rawBefore, targets)
-        val putMillet = shellEngine.putMilletWhitelist(mergedMillet)
-        if (putMillet.isSecurityException) {
-            _adbStatus.value = EmbeddedAdbStatus.ERROR_SECURITY_SETTINGS
-            val secMsg = "Bị từ chối ghi MILLET_NO_RESTRICT_APP. Hãy bật 'USB debugging (Security settings)'."
-            if (trackPipeline) {
-                updatePipelineStep(
-                    stepId = "step_bridge",
-                    status = FixPipelineStepStatus.FAILED,
-                    detail = secMsg,
-                    progress = 0.30f,
-                    currentMessage = secMsg
-                )
-                _pipelineState.value = _pipelineState.value.copy(isRunning = false, errorMessage = secMsg)
+        // 3. Pre-check & Safe Merge MILLET_NO_RESTRICT_APP + Read-after-Write Verify
+        val parsedBefore = MilletListParser.parse(rawBefore)
+        val milletAlreadyContainsAll = MilletListParser.containsAll(rawBefore, targets)
+        val milletVerified: Boolean
+        if (milletAlreadyContainsAll) {
+            milletVerified = true
+            auditDb.insert(
+                triggerSource = triggerSource,
+                targetPackage = "MILLET_NO_RESTRICT_APP",
+                ruleId = "RULE_MILLET_WHITELIST",
+                status = "SKIPPED",
+                message = "MILLET_NO_RESTRICT_APP đã chứa đủ ${targets.size} gói — Bỏ qua ghi."
+            )
+        } else {
+            val mergedMillet = MilletListParser.merge(rawBefore, targets)
+            val putMillet = shellEngine.putMilletWhitelist(mergedMillet)
+            if (putMillet.isSecurityException) {
+                _adbStatus.value = EmbeddedAdbStatus.ERROR_SECURITY_SETTINGS
+                val secMsg = "Bị từ chối ghi MILLET_NO_RESTRICT_APP. Hãy bật 'USB debugging (Security settings)'."
+                if (trackPipeline) {
+                    updatePipelineStep(
+                        stepId = "step_bridge",
+                        status = FixPipelineStepStatus.FAILED,
+                        detail = secMsg,
+                        progress = 0.30f,
+                        currentMessage = secMsg
+                    )
+                    _pipelineState.value = _pipelineState.value.copy(isRunning = false, errorMessage = secMsg)
+                }
+                return Result.failure(SecurityException(secMsg))
             }
-            return Result.failure(SecurityException(secMsg))
+            val readBack = shellEngine.getMilletWhitelist().output
+            milletVerified = MilletListParser.containsAll(readBack, targets)
+            auditDb.insert(
+                triggerSource = triggerSource,
+                targetPackage = "MILLET_NO_RESTRICT_APP",
+                ruleId = "RULE_MILLET_WHITELIST",
+                status = if (milletVerified) "SUCCESS" else "FAILED",
+                message = if (milletVerified) {
+                    "Đã thêm ${targets.size} gói vào MILLET_NO_RESTRICT_APP & verify thành công."
+                } else {
+                    "Ghi MILLET nhưng Read-after-Write chưa thấy đủ gói (${putMillet.error ?: readBack})."
+                }
+            )
         }
-        val readBack = shellEngine.getMilletWhitelist().output
-        val milletVerified = MilletListParser.containsAll(readBack, targets)
-        auditDb.insert(
-            triggerSource = triggerSource,
-            targetPackage = "MILLET_NO_RESTRICT_APP",
-            ruleId = "RULE_MILLET_WHITELIST",
-            status = if (milletVerified) "SUCCESS" else "FAILED",
-            message = if (milletVerified) {
-                "Đã thêm ${targets.size} gói vào MILLET_NO_RESTRICT_APP & verify thành công."
-            } else {
-                "Ghi MILLET nhưng Read-after-Write chưa thấy đủ gói (${putMillet.error ?: readBack})."
-            }
-        )
 
-        // Helper for applying rules to one package
-        suspend fun applyPackageRules(pkg: String): Boolean {
-            val dozeRes = shellEngine.addDeviceIdleWhitelist(pkg)
-            val bucketRes = shellEngine.setStandbyBucketActive(pkg)
-            val opsRes = shellEngine.allowBackgroundAppOps(pkg)
-            val autostartRes = shellEngine.probeAndAllowMiuiAutostart10008(pkg)
-            if (autostartRes.exitSuccess) {
+        // Smart helper: pre-checks each package rule and skips whatever is already applied
+        suspend fun applyPackageRulesSmart(pkg: String): PackageFixOutcome {
+            val inDozeAlready = dozeBefore.contains(pkg)
+            val dozeOk = if (inDozeAlready) true else shellEngine.addDeviceIdleWhitelist(pkg).exitSuccess
+
+            val bucketOut = shellEngine.getStandbyBucket(pkg).output.trim().lowercase()
+            val bucketAlreadyActive = bucketOut.contains("active") || bucketOut == "10"
+            val bucketOk = if (bucketAlreadyActive) true else shellEngine.setStandbyBucketActive(pkg).exitSuccess
+
+            val opsAlreadyOk = shellEngine.areBackgroundAppOpsAllowed(pkg)
+            val opsOk = if (opsAlreadyOk) true else shellEngine.allowBackgroundAppOps(pkg).exitSuccess
+
+            val notiAlreadyOk = shellEngine.areNotificationsAllowed(pkg)
+            val notiOk = if (notiAlreadyOk) true else shellEngine.enableAppNotifications(pkg).exitSuccess
+
+            val autostartAlreadyOk = shellEngine.isAutostart10008Allowed(pkg)
+            val autostartOk = if (autostartAlreadyOk) {
                 prefsStore.markManualAutostartConfirmed(pkg, true)
+                true
+            } else {
+                val res = shellEngine.probeAndAllowMiuiAutostart10008(pkg)
+                if (res.exitSuccess) prefsStore.markManualAutostartConfirmed(pkg, true)
+                res.exitSuccess
             }
-            val allCoreOk = dozeRes.exitSuccess && bucketRes.exitSuccess && opsRes.exitSuccess
+
+            val allCoreAlreadyDone = inDozeAlready && bucketAlreadyActive && opsAlreadyOk && notiAlreadyOk && autostartAlreadyOk
+            val allCoreOk = dozeOk && bucketOk && opsOk && notiOk
+            val missing = buildList {
+                if (!dozeOk) add("Doze")
+                if (!bucketOk) add("Bucket")
+                if (!opsOk) add("AppOps")
+                if (!notiOk) add("Thông báo")
+            }
             auditDb.insert(
                 triggerSource = triggerSource,
                 targetPackage = pkg,
                 ruleId = "RULE_DOZE_BUCKET_APPOPS",
-                status = if (allCoreOk) "SUCCESS" else "PARTIAL",
-                message = buildString {
-                    append("Doze=${if (dozeRes.exitSuccess) "OK" else "ERR"}, ")
-                    append("Bucket=${if (bucketRes.exitSuccess) "active" else "ERR"}, ")
-                    append("AppOps=${if (opsRes.exitSuccess) "OK" else "ERR"}, ")
-                    append("Autostart10008=${if (autostartRes.exitSuccess) "OK" else "ManualUI"}")
+                status = when {
+                    allCoreAlreadyDone -> "SKIPPED"
+                    allCoreOk -> "SUCCESS"
+                    else -> "PARTIAL"
+                },
+                message = if (allCoreAlreadyDone) {
+                    "Đã đạt chuẩn sẵn (Doze=OK, Bucket=active, AppOps=OK, Noti=OK, Autostart=OK) — Bỏ qua."
+                } else {
+                    buildString {
+                        append("Doze=${if (inDozeAlready) "SKIP" else if (dozeOk) "OK" else "ERR"}, ")
+                        append("Bucket=${if (bucketAlreadyActive) "SKIP(active)" else if (bucketOk) "active" else "ERR"}, ")
+                        append("AppOps=${if (opsAlreadyOk) "SKIP" else if (opsOk) "OK" else "ERR"}, ")
+                        append("Noti=${if (notiAlreadyOk) "SKIP" else if (notiOk) "OK" else "ERR"}, ")
+                        append("Autostart10008=${if (autostartAlreadyOk) "SKIP" else if (autostartOk) "OK" else "ManualUI"}")
+                    }
                 }
             )
-            return allCoreOk
+            return PackageFixOutcome(ok = allCoreOk, skipped = allCoreAlreadyDone, missingParts = missing)
         }
 
         // Stage 2: Bridge Self-Protection + start GuardForegroundService & Watchdog
-        val bridgeOk = applyPackageRules(context.packageName)
+        val bridgeOutcome = applyPackageRulesSmart(context.packageName)
         val config = prefsStore.getGuardConfig()
-        if (config.foregroundBridgeEnabled && !GuardForegroundService.isRunning.value) {
+        val bridgeAlreadyRunning = GuardForegroundService.isRunning.value
+        if (config.foregroundBridgeEnabled && !bridgeAlreadyRunning) {
             runCatching { GuardForegroundService.start(context) }
         }
         if (config.autoWatchdogEnabled) {
             runCatching { WatchdogWorker.schedule(context, config.checkIntervalMinutes) }
         }
+        val bridgeFullySkipped = bridgeOutcome.skipped &&
+            parsedBefore.contains(context.packageName) &&
+            (!config.foregroundBridgeEnabled || bridgeAlreadyRunning)
         if (trackPipeline) {
             updatePipelineStep(
                 stepId = "step_bridge",
-                status = if (bridgeOk) FixPipelineStepStatus.SUCCESS else FixPipelineStepStatus.WARNING,
-                detail = "Bridge 24/7 đã kích hoạt & miễn trừ nền",
+                status = when {
+                    bridgeFullySkipped -> FixPipelineStepStatus.SKIPPED
+                    bridgeOutcome.ok -> FixPipelineStepStatus.SUCCESS
+                    else -> FixPipelineStepStatus.WARNING
+                },
+                detail = if (bridgeFullySkipped) {
+                    "Bridge 24/7 đã đạt chuẩn & đang chạy — Bỏ qua"
+                } else {
+                    "Bridge 24/7 đã kích hoạt & miễn trừ nền"
+                },
                 progress = 0.40f,
-                currentMessage = "Đang fix dịch vụ Google (GMS & GSF)..."
+                currentMessage = "Đang kiểm tra dịch vụ Google (GMS & GSF)..."
             )
             updatePipelineStep(
                 stepId = "step_google",
                 status = FixPipelineStepStatus.RUNNING,
-                detail = "Đang mở khóa GMS / GSF khỏi PowerKeeper & Doze...",
+                detail = "Đang kiểm tra & mở khóa GMS / GSF khỏi PowerKeeper & Doze...",
                 progress = 0.45f,
                 currentMessage = "Đang fix dịch vụ Google (GMS & GSF)..."
             )
@@ -637,22 +791,34 @@ class FixEngineCoordinator(
             it == DeviceEnvironmentDetector.PKG_GMS || it == DeviceEnvironmentDetector.PKG_GSF
         }
         var googleOkCount = 0
+        var googleSkippedCount = 0
         googlePackages.forEach { pkg ->
-            if (applyPackageRules(pkg)) googleOkCount++
+            val out = applyPackageRulesSmart(pkg)
+            if (out.ok) googleOkCount++
+            if (out.skipped && parsedBefore.contains(pkg)) googleSkippedCount++
         }
+        val googleAllSkipped = googlePackages.isNotEmpty() && googleSkippedCount == googlePackages.size
         if (trackPipeline) {
             val googleAllOk = googleOkCount == googlePackages.size && milletVerified
             updatePipelineStep(
                 stepId = "step_google",
-                status = if (googleAllOk) FixPipelineStepStatus.SUCCESS else FixPipelineStepStatus.WARNING,
-                detail = "Đã fix $googleOkCount/${googlePackages.size} dịch vụ Google",
+                status = when {
+                    googleAllSkipped && milletVerified -> FixPipelineStepStatus.SKIPPED
+                    googleAllOk -> FixPipelineStepStatus.SUCCESS
+                    else -> FixPipelineStepStatus.WARNING
+                },
+                detail = if (googleAllSkipped && milletVerified) {
+                    "Tất cả ${googlePackages.size} dịch vụ Google đã đạt chuẩn — Bỏ qua"
+                } else {
+                    "Đã fix $googleOkCount/${googlePackages.size} dịch vụ Google (bỏ qua $googleSkippedCount đã đạt)"
+                },
                 progress = 0.60f,
-                currentMessage = "Đang fix thông báo cho các ứng dụng đã chọn..."
+                currentMessage = "Đang kiểm tra các ứng dụng đã chọn..."
             )
             updatePipelineStep(
                 stepId = "step_apps",
                 status = FixPipelineStepStatus.RUNNING,
-                detail = "Chuẩn bị xử lý các app người dùng...",
+                detail = "Chuẩn bị kiểm tra các app người dùng...",
                 progress = 0.62f,
                 currentMessage = "Đang xử lý ứng dụng đã chọn..."
             )
@@ -665,6 +831,8 @@ class FixEngineCoordinator(
                 it != DeviceEnvironmentDetector.PKG_GSF
         }
         var userOkCount = 0
+        var userSkippedCount = 0
+        val incompleteAppDetails = mutableListOf<String>()
         val pm = context.packageManager
         userApps.forEachIndexed { index, pkg ->
             val label = runCatching {
@@ -677,24 +845,35 @@ class FixEngineCoordinator(
                 updatePipelineStep(
                     stepId = "step_apps",
                     status = FixPipelineStepStatus.RUNNING,
-                    detail = "Đang fix ($index/${userApps.size}): $label",
+                    detail = "Đang kiểm tra ($index/${userApps.size}): $label",
                     progress = fraction,
-                    currentMessage = "Đang fix: $label (${index + 1}/${userApps.size})..."
+                    currentMessage = "Đang xử lý: $label (${index + 1}/${userApps.size})..."
                 )
             }
-            if (applyPackageRules(pkg)) userOkCount++
+            val out = applyPackageRulesSmart(pkg)
+            if (out.ok) {
+                userOkCount++
+            } else {
+                val reason = out.missingParts.joinToString("/").ifBlank { "Lỗi quyền" }
+                incompleteAppDetails.add("$label ($reason)")
+            }
+            if (out.skipped && parsedBefore.contains(pkg)) userSkippedCount++
         }
 
+        val allUserAppsSkipped = userApps.isNotEmpty() && userSkippedCount == userApps.size
         if (trackPipeline) {
             val appsStatus = when {
-                userApps.isEmpty() -> FixPipelineStepStatus.SUCCESS
+                userApps.isEmpty() -> FixPipelineStepStatus.SKIPPED
+                allUserAppsSkipped -> FixPipelineStepStatus.SKIPPED
                 userOkCount == userApps.size -> FixPipelineStepStatus.SUCCESS
                 else -> FixPipelineStepStatus.WARNING
             }
-            val appsDetail = if (userApps.isEmpty()) {
-                "Không có app bổ sung (chỉ fix Google Core)"
-            } else {
-                "Đã fix $userOkCount/${userApps.size} ứng dụng"
+            val appsDetail = when {
+                userApps.isEmpty() -> "Không có app bổ sung (chỉ fix Google Core) — Bỏ qua"
+                allUserAppsSkipped -> "Tất cả ${userApps.size}/${userApps.size} app đã fix sẵn — Bỏ qua"
+                incompleteAppDetails.isNotEmpty() ->
+                    "Đạt $userOkCount/${userApps.size} app • Chưa đủ: ${incompleteAppDetails.joinToString(", ")}"
+                else -> "Đạt $userOkCount/${userApps.size} ứng dụng (bỏ qua $userSkippedCount app đã fix sẵn)"
             }
             updatePipelineStep(
                 stepId = "step_apps",
@@ -712,18 +891,26 @@ class FixEngineCoordinator(
             )
         }
 
-        val totalOk = (if (bridgeOk) 1 else 0) + googleOkCount + userOkCount
+        val totalOk = (if (bridgeOutcome.ok) 1 else 0) + googleOkCount + userOkCount
+        val totalSkipped = (if (bridgeFullySkipped) 1 else 0) + googleSkippedCount + userSkippedCount
+        val newlyApplied = (totalOk - totalSkipped).coerceAtLeast(0)
         if (trackPipeline) {
+            val allSkippedOverall = milletVerified && totalOk == targets.size && totalSkipped == targets.size
             updatePipelineStep(
                 stepId = "step_verify",
-                status = if (milletVerified && totalOk == targets.size) {
-                    FixPipelineStepStatus.SUCCESS
-                } else {
-                    FixPipelineStepStatus.WARNING
+                status = when {
+                    allSkippedOverall -> FixPipelineStepStatus.SKIPPED
+                    milletVerified && totalOk == targets.size -> FixPipelineStepStatus.SUCCESS
+                    else -> FixPipelineStepStatus.WARNING
                 },
-                detail = "Hoàn tất ($totalOk/${targets.size} gói đạt chuẩn)",
+                detail = when {
+                    allSkippedOverall -> "Tất cả ${targets.size}/${targets.size} gói đã đạt chuẩn sẵn — Bỏ qua"
+                    incompleteAppDetails.isNotEmpty() ->
+                        "Đạt $totalOk/${targets.size} gói • Chưa đạt: ${incompleteAppDetails.joinToString(", ")}"
+                    else -> "Hoàn tất: áp dụng mới $newlyApplied, bỏ qua $totalSkipped đã đạt ($totalOk/${targets.size})"
+                },
                 progress = 1.0f,
-                currentMessage = "Hoàn tất Fix thông báo! Có thể tắt Debug để dùng Ngân hàng / VNeID."
+                currentMessage = "Hoàn tất Fix thông báo! Có thể thao tác tiếp tab Tiện ích hoặc tắt Debug."
             )
             _pipelineState.value = _pipelineState.value.copy(
                 isRunning = false,
@@ -732,23 +919,46 @@ class FixEngineCoordinator(
             )
         }
 
-        return if (milletVerified && totalOk == targets.size) {
-            Result.success("Đã bảo vệ thành công ${targets.size} gói (Cầu nối + Google + Apps).")
-        } else {
-            Result.success("Đã áp dụng xong ($totalOk/${targets.size} gói đạt chuẩn đầy đủ). Xem tab Chẩn đoán nếu cần chi tiết.")
+        return when {
+            milletVerified && totalOk == targets.size && totalSkipped == targets.size ->
+                Result.success("Tất cả ${targets.size} gói đã được fix từ trước — Đã kiểm tra và bỏ qua.")
+            milletVerified && totalOk == targets.size ->
+                Result.success("Hoàn tất ${targets.size} gói (áp dụng mới $newlyApplied, bỏ qua $totalSkipped đã đạt chuẩn).")
+            incompleteAppDetails.isNotEmpty() ->
+                Result.success("Đạt $totalOk/${targets.size} gói. Chưa đủ: ${incompleteAppDetails.joinToString(", ")}.")
+            else ->
+                Result.success("Đã xử lý ($totalOk/${targets.size} gói đạt chuẩn, bỏ qua $totalSkipped). Xem tab Chẩn đoán nếu cần.")
         }
     }
 
     private suspend fun buildTargetPackages(): List<String> {
         val env = DeviceEnvironmentDetector.detect(context)
         val userSelected = prefsStore.getProtectedPackages()
+        val pm = context.packageManager
+        val installedUserSelected = userSelected.filter { pkg ->
+            val installed = runCatching {
+                pm.getPackageInfo(pkg, 0)
+                true
+            }.getOrDefault(false)
+            if (!installed) {
+                prefsStore.setAppProtected(pkg, false)
+                auditDb.insert(
+                    triggerSource = "AUTO_CLEANUP",
+                    targetPackage = pkg,
+                    ruleId = "RULE_PRUNE_UNINSTALLED",
+                    status = "SKIPPED",
+                    message = "Ứng dụng $pkg không còn trên máy — Tự động bỏ khỏi danh sách fix."
+                )
+            }
+            installed
+        }
         return buildList {
             add(context.packageName)
             add(DeviceEnvironmentDetector.PKG_GMS)
             if (env.isGsfInstalled) {
                 add(DeviceEnvironmentDetector.PKG_GSF)
             }
-            addAll(userSelected)
+            addAll(installedUserSelected)
         }.distinct()
     }
 }

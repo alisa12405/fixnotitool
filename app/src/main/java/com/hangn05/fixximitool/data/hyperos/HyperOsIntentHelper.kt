@@ -117,6 +117,55 @@ object HyperOsIntentHelper {
         tryStartActivity(context, Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) ||
             openSettingsHome(context)
 
+    fun openThemeManager(context: Context): Boolean {
+        val launchIntent = runCatching {
+            context.packageManager.getLaunchIntentForPackage("com.android.thememanager")
+        }.getOrNull()
+        if (launchIntent != null && tryStartActivity(context, launchIntent)) return true
+
+        val candidates = listOf(
+            Intent().setComponent(
+                ComponentName(
+                    "com.android.thememanager",
+                    "com.android.thememanager.ThemeResourceTabActivity"
+                )
+            ),
+            Intent().setComponent(
+                ComponentName(
+                    "com.android.thememanager",
+                    "com.android.thememanager.activity.ThemeTabActivity"
+                )
+            )
+        )
+        return candidates.any { tryStartActivity(context, it) } || openSettingsHome(context)
+    }
+
+    fun openThemeFileWithManager(context: Context, contentUri: Uri): Boolean {
+        val directThemeIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(contentUri, "*/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            setPackage("com.android.thememanager")
+        }
+        if (tryStartActivity(context, directThemeIntent)) return true
+
+        val genericIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(contentUri, "*/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return tryStartActivity(
+            context,
+            Intent.createChooser(genericIntent, "Mở tệp theme .mtz")
+        ) || openThemeManager(context)
+    }
+
+    fun openAppLocaleSettings(context: Context, packageName: String): Boolean =
+        tryStartActivity(
+            context,
+            Intent(Settings.ACTION_APP_LOCALE_SETTINGS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+        ) || openAppInfo(context, packageName)
+
     fun openSettingsHome(context: Context): Boolean =
         tryStartActivity(context, Intent(Settings.ACTION_SETTINGS))
 

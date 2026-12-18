@@ -5,11 +5,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -48,6 +50,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hangn05.fixximitool.domain.model.AuditLogEntry
 import com.hangn05.fixximitool.domain.util.MilletListParser
@@ -133,9 +137,10 @@ fun DiagnosticsScreen(
                     onClick = { viewModel.runInAppDiagnostics() },
                     enabled = !diag.isChecking,
                     shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                 ) {
                     if (diag.isChecking) {
                         CircularProgressIndicator(
@@ -143,11 +148,23 @@ fun DiagnosticsScreen(
                             strokeWidth = 2.dp
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Đang kiểm tra kết nối FCM...", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Đang kiểm tra kết nối FCM...",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            textAlign = TextAlign.Center,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     } else {
                         Icon(Icons.Default.Refresh, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Chạy chẩn đoán ngay trong app", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Chạy chẩn đoán ngay",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            textAlign = TextAlign.Center,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
 
@@ -155,9 +172,10 @@ fun DiagnosticsScreen(
                 OutlinedButton(
                     onClick = { viewModel.sendTestNotification() },
                     shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
+                        .heightIn(min = 44.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Notifications,
@@ -166,10 +184,13 @@ fun DiagnosticsScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Gửi thông báo thử nghiệm (kiểm tra chuông & pop-up)",
+                        text = "Gửi thông báo thử nghiệm",
                         color = Color.White,
                         style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        textAlign = TextAlign.Center,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -357,16 +378,23 @@ fun DiagnosticsScreen(
                     OutlinedButton(
                         onClick = { viewModel.copyDiagnosticsReportToClipboard() },
                         shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp)
+                            .heightIn(min = 44.dp)
                     ) {
-                        Text("Sao chép nhanh")
+                        Text(
+                            text = "Sao chép nhanh",
+                            maxLines = 2,
+                            textAlign = TextAlign.Center,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     OutlinedButton(
                         onClick = { viewModel.clearLogs() },
                         shape = CircleShape,
-                        modifier = Modifier.height(44.dp)
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.heightIn(min = 44.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Delete,
@@ -374,7 +402,10 @@ fun DiagnosticsScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Xóa log")
+                        Text(
+                            text = "Xóa log",
+                            maxLines = 1
+                        )
                     }
                 }
             }

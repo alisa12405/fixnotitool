@@ -9,12 +9,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,6 +63,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hangn05.fixximitool.data.hyperos.HyperOsIntentHelper
 import com.hangn05.fixximitool.domain.model.AutoCheckAction
@@ -132,9 +136,15 @@ fun DashboardScreen(
                 FilledTonalButton(
                     onClick = { HyperOsIntentHelper.openGoogleBasicServicesSettings(context) },
                     shape = CircleShape,
-                    modifier = Modifier.height(44.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.heightIn(min = 44.dp)
                 ) {
-                    Text("Mở Google Basic Services")
+                    Text(
+                        text = "Mở Google Basic Services",
+                        maxLines = 2,
+                        textAlign = TextAlign.Center,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -149,6 +159,7 @@ fun DashboardScreen(
             onCancelPinWait = { viewModel.cancelPinWaiting() },
             onOpenManualPair = { showManualPairDialog = true },
             onReconnect = { viewModel.connectExisting() },
+            onEnableAndReconnectAdb = { viewModel.enableAndReconnectWirelessAdb() },
             onEnterStealthMode = { viewModel.enterStealthMode() }
         )
 
@@ -362,6 +373,7 @@ private fun UnifiedConnectionAndStealthCard(
     onCancelPinWait: () -> Unit,
     onOpenManualPair: () -> Unit,
     onReconnect: () -> Unit,
+    onEnableAndReconnectAdb: () -> Unit,
     onEnterStealthMode: () -> Unit
 ) {
     val palette = LocalFixXimiPalette.current
@@ -474,21 +486,33 @@ private fun UnifiedConnectionAndStealthCard(
                 OutlinedButton(
                     onClick = onOpenManualPair,
                     shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp)
+                        .heightIn(min = 44.dp)
                 ) {
-                    Text("Nhập tay IP/Port")
+                    Text(
+                        text = "Nhập tay IP/Port",
+                        maxLines = 2,
+                        textAlign = TextAlign.Center,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 if (stealth?.isTlsKeyStored == true) {
                     OutlinedButton(
                         onClick = onReconnect,
                         shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp)
+                            .heightIn(min = 44.dp)
                     ) {
-                        Text("Kết nối lại")
+                        Text(
+                            text = "Kết nối lại",
+                            maxLines = 2,
+                            textAlign = TextAlign.Center,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -594,22 +618,59 @@ private fun UnifiedConnectionAndStealthCard(
                         )
                     }
                 }
+                if (stealth?.hasWriteSecureSettings == true && stealth.isTlsKeyStored) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    GradientPillButton(
+                        text = "Bật lại Gỡ lỗi & Kết nối",
+                        leadingIcon = Icons.Default.Refresh,
+                        gradientColors = listOf(Color(0xFF06B6D4), Color(0xFF4F46E5)),
+                        enabled = !state.isBusy,
+                        onClick = onEnableAndReconnectAdb
+                    )
+                }
             } else {
+                if (state.adbStatus != EmbeddedAdbStatus.CONNECTED_READY && stealth?.isTlsKeyStored == true) {
+                    OutlinedButton(
+                        onClick = onReconnect,
+                        enabled = !state.isBusy,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Tự kết nối lại Local ADB",
+                            maxLines = 2,
+                            textAlign = TextAlign.Center,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
                 GradientPillButton(
-                    text = "Tắt Gỡ lỗi USB & Tùy chọn nhà phát triển",
+                    text = "Tắt sạch Gỡ lỗi -> Nhà phát triển",
                     leadingIcon = Icons.Default.Lock,
                     gradientColors = listOf(Color(0xFF4F46E5), Color(0xFF7C3AED)),
                     enabled = stealth?.hasWriteSecureSettings == true && !state.isBusy,
                     onClick = onEnterStealthMode
                 )
-                if (stealth?.hasWriteSecureSettings != true) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Nút này sẽ tự mở khóa ngay sau khi chạy bước 'Bắt đầu thực hiện' bên dưới.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.onSuccessContainer.copy(alpha = 0.85f)
-                    )
-                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = if (stealth?.hasWriteSecureSettings != true) {
+                        "Nút này sẽ tự mở khóa ngay sau khi chạy bước 'Bắt đầu thực hiện' bên dưới."
+                    } else {
+                        "Bấm 1 lần để tắt toàn bộ Gỡ lỗi (USB/Wi-Fi/Debug phụ) trước, rồi tự động tắt Tùy chọn nhà phát triển cho Ngân hàng & VNeID."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.onSuccessContainer.copy(alpha = 0.85f)
+                )
             }
         }
     }
@@ -621,6 +682,7 @@ private fun AutomatedFixPipelineCard(
     onStartFix: () -> Unit,
     onPickApps: () -> Unit
 ) {
+    val context = LocalContext.current
     val palette = LocalFixXimiPalette.current
     val pipeline = state.pipelineState
     val animatedProgress by animateFloatAsState(
@@ -771,6 +833,12 @@ private fun AutomatedFixPipelineCard(
                                     tint = palette.success,
                                     modifier = Modifier.size(18.dp)
                                 )
+                                FixPipelineStepStatus.SKIPPED -> Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = palette.accentCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
                                 FixPipelineStepStatus.WARNING -> Icon(
                                     imageVector = Icons.Default.Warning,
                                     contentDescription = null,
@@ -799,6 +867,39 @@ private fun AutomatedFixPipelineCard(
                                         color = palette.textSecondary
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+                AnimatedVisibility(visible = pipeline.completedSuccessfully) {
+                    Surface(
+                        color = palette.surfaceMuted,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "Đã bật quyền Thông báo & AppOps nền. Trên HyperOS 4 (không Root), công tắc UI Tự khởi chạy bị hệ thống khóa chữ ký — nhấn nút dưới để gạt thêm cho app bạn chọn nếu cần:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { HyperOsIntentHelper.openAutostartSettings(context) },
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 42.dp)
+                            ) {
+                                Text(
+                                    text = "Mở nhanh Tự khởi chạy (Autostart)",
+                                    maxLines = 2,
+                                    textAlign = TextAlign.Center,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -907,12 +1008,14 @@ private fun AutoVerificationCard(
                         FilledTonalButton(
                             onClick = { onAction(item.actionType) },
                             shape = CircleShape,
-                            modifier = Modifier.height(34.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.heightIn(min = 36.dp)
                         ) {
                             Text(
                                 text = item.actionLabel,
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
                             )
                         }
                     }

@@ -11,6 +11,7 @@ import com.hangn05.fixximitool.data.local.AuditLogDatabase
 import com.hangn05.fixximitool.data.local.GuardPreferencesStore
 import com.hangn05.fixximitool.data.repository.AppInventoryRepository
 import com.hangn05.fixximitool.domain.usecase.FixEngineCoordinator
+import com.hangn05.fixximitool.domain.usecase.UtilitiesCoordinator
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
@@ -38,6 +39,14 @@ class AppContainer(context: Context) {
         shellEngine = shellEngine,
         debugBackend = debugBackend,
         stealthExecutor = stealthExecutor,
+        prefsStore = prefsStore,
+        auditDb = auditDb
+    )
+
+    val utilitiesCoordinator = UtilitiesCoordinator(
+        context = appContext,
+        shellEngine = shellEngine,
+        debugBackend = debugBackend,
         prefsStore = prefsStore,
         auditDb = auditDb
     )
